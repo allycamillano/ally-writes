@@ -1,1 +1,58 @@
-
+name: Publish Ally.Writes
+on:
+  push:
+    branches: [main]
+    paths: [site.zip, .github/workflows/deploy.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+concurrency:
+  group: pages
+  cancel-in-progress: false
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Check out public deployment repository
+        uses: actions/checkout@v6
+      - name: Validate and unpack public-only export
+        shell: python
+        run: |
+          import json, re, shutil, zipfile
+          from pathlib import Path
+          out = Path('_site')
+          shutil.rmtree(out, ignore_errors=True)
+          out.mkdir()
+          allowed = re.compile(r'^(?:index\.html|404\.html|robots\.txt|sitemap\.xml|\.nojekyll|privacy/index\.html|work/index\.html|data/projects\.json|assets/(?:site\.css|site\.js|favicon\.svg|social-card\.png)|work/[a-z0-9-]+/index\.html|samples/[a-z0-9-]+/(?:outline|script|voiceover|sample)/index\.html)$')
+          with zipfile.ZipFile('site.zip') as archive:
+              entries = archive.infolist()
+              if len(entries) > 10000 or sum(i.file_size for i in entries) > 64 * 1024 * 1024:
+                  raise ValueError('Unexpectedly large export. Review before publishing.')
+              for entry in entries:
+                  if not allowed.fullmatch(entry.filename):
+                      raise ValueError('Unexpected or private export path: ' + entry.filename)
+              model = json.loads(archive.read('data/projects.json'))
+              if model.get('schemaVersion') != 1 or not isinstance(model.get('projects'), list):
+                  raise ValueError('Not a recognized public portfolio export.')
+              if any(k in p for p in model['projects'] for k in ('privateNotes','originalDocuments','visible','approved')):
+                  raise ValueError('A private backup was supplied instead of the public export.')
+              for entry in entries:
+                  dest = out / entry.filename
+                  dest.parent.mkdir(parents=True, exist_ok=True)
+                  dest.write_bytes(archive.read(entry))
+          if not (out / 'index.html').is_file():
+              raise ValueError('The homepage is missing.')
+      - name: Configure Pages
+        uses: actions/configure-pages@v5
+      - name: Upload the fresh public site
+        uses: actions/upload-pages-artifact@v4
+        with:
+          path: _site
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
